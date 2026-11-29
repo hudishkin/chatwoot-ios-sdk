@@ -81,7 +81,7 @@ actor RealtimeController {
         })
 
         bindTasks.append(Task { [weak self, subscription = cable.subscription] in
-            for await state in subscription.values {
+            for await state in subscription.eagerValues() {
                 guard let self else { return }
                 if state == .confirmed {
                     _ = await self.sync.sync(.subscribed)
@@ -204,13 +204,13 @@ actor RealtimeController {
 
     func catchUpWhileNotLive() async {
         let stream = Publishers.CombineLatest3(connectionWanted, socket.state, cable.subscription)
-            .map { wanted, socketState, subscription -> Bool in
+            .map { @Sendable wanted, socketState, subscription -> Bool in
                 if !wanted { return true }
                 if case .connected = socketState, subscription == .confirmed { return true }
                 return false
             }
             .removeDuplicates()
-            .values
+            .eagerValues()
         var pollTask: Task<Void, Never>?
         defer { pollTask?.cancel() }
         for await idle in stream {
