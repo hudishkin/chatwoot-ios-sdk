@@ -1,7 +1,7 @@
 import Foundation
 
 final class SessionGeneration: @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSRecursiveLock()
     private var value = 0
 
     var current: Int {
@@ -14,6 +14,9 @@ final class SessionGeneration: @unchecked Sendable {
         current == generation
     }
 
+    /// Bumps the generation, then runs `block` while writers with a stale
+    /// generation are excluded. Uses a recursive lock so a nested generation
+    /// read inside `block` cannot deadlock the calling thread.
     @discardableResult
     func invalidate<T>(_ block: () throws -> T) rethrows -> T {
         lock.lock()

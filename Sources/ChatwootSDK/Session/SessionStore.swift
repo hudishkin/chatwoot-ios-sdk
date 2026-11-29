@@ -18,9 +18,17 @@ final class SessionStore {
     private var markerFile: URL { directory.appendingPathComponent("cleanup_required") }
     private var ownerFile: URL { directory.appendingPathComponent("data_owner") }
 
-    private(set) var current: Session?
-
     private var cleanupPending = false
+
+    /// Thread-safe snapshot of the in-memory session. Prefer `read()` when the
+    /// file may have changed; use this for a cheap check of the last known value.
+    var current: Session? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lockedCurrent
+    }
+
+    private var lockedCurrent: Session?
 
     init(directory: URL, fileManager: FileManager = .default) {
         self.directory = directory
@@ -31,7 +39,7 @@ final class SessionStore {
     func read() -> Session? {
         lock.lock()
         let session = isCleanupRequiredLocked() ? nil : readFile()
-        current = session
+        lockedCurrent = session
         lock.unlock()
         currentSubject.send(session)
         return session
@@ -57,7 +65,7 @@ final class SessionStore {
             }
             let data = try encoder.encode(session)
             try data.write(to: sessionFile, options: .atomic)
-            current = session
+            lockedCurrent = session
         }
         currentSubject.send(session)
     }
@@ -96,7 +104,7 @@ final class SessionStore {
     func markCleanupRequired() throws {
         lock.lock()
         cleanupPending = true
-        current = nil
+        lockedCurrent = nil
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         if !fileManager.fileExists(atPath: markerFile.path) {
             guard fileManager.createFile(atPath: markerFile.path, contents: nil) else {
@@ -139,7 +147,7 @@ final class SessionStore {
     private func deleteSession() {
         try? fileManager.removeItem(at: sessionFile)
         try? fileManager.removeItem(at: URL(fileURLWithPath: sessionFile.path + ".tmp"))
-        current = nil
+        lockedCurrent = nil
     }
 
     /// Writes `url` via a sibling `url.tmp`, so a blocked temp path fails before the destination changes.

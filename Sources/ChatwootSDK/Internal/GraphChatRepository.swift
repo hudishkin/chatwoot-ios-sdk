@@ -40,14 +40,20 @@ final class GraphChatRepository: ChatRepository {
         self.refreshInbox = refreshInbox
 
         repoll()
-        stack.database.changes.sink { [weak self] in self?.repoll() }.store(in: &cancellables)
+        // DB writes publish from sync/send actors; hop to main before the sink so
+        // Swift 6 isolation checks and UI subscribers stay on the main executor.
+        stack.database.changes
+            .receive(on: DispatchQueue.main)
+            .sink { @Sendable [weak self] in self?.repoll() }
+            .store(in: &cancellables)
         Publishers.CombineLatest4(
             transportAvailable,
             socketState,
             stack.realtime.failedHandshakes,
             stack.realtime.closedByServer
         )
-        .map { connectionBanner(transportAvailable: $0, socket: $1, failedHandshakes: $2, closedByServer: $3) }
+        .receive(on: DispatchQueue.main)
+        .map { @Sendable in connectionBanner(transportAvailable: $0, socket: $1, failedHandshakes: $2, closedByServer: $3) }
         .removeDuplicates()
         .subscribe(connectionSubject)
         .store(in: &cancellables)

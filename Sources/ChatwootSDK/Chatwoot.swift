@@ -3,7 +3,7 @@ import Foundation
 
 /// Entry point of the SDK. Call `initialize(_:)` once (for example in the root
 /// `App`'s `init` or in `AppDelegate`); before that `identify` returns
-/// `.failure(.notInitialized)` and `reset` traps with `preconditionFailure`.
+/// `.failure(.notInitialized)`, and `reset` / `refresh` are no-ops.
 /// All members are safe to call from any thread; neither disk nor network is
 /// touched on the calling thread.
 public enum Chatwoot {
@@ -18,12 +18,18 @@ public enum Chatwoot {
     /// The SDK keeps the count current: a sync when `identify` succeeds, another
     /// when the app returns to the foreground, and a timer while the app is
     /// active and realtime is not delivering events. The host only subscribes.
+    /// Values are published on the main queue (`noteUnread` hops there), so a
+    /// `@MainActor` sink is safe when the host also subscribes on the main thread.
     public static var unreadCount: AnyPublisher<Int, Never> {
         unreadSubject.removeDuplicates().eraseToAnyPublisher()
     }
 
     static func noteUnread(_ count: Int) {
-        unreadSubject.send(count)
+        if Thread.isMainThread {
+            unreadSubject.send(count)
+        } else {
+            DispatchQueue.main.async { unreadSubject.send(count) }
+        }
     }
 
     static var core: ChatwootCore? {
@@ -61,20 +67,17 @@ public enum Chatwoot {
     }
 
     /// Catch-up sync. With no session but a user identified earlier in this
-    /// process, identifies that user first. Before `initialize` traps.
+    /// process, identifies that user first. Before `initialize` is a no-op.
     public static func refresh() async {
-        guard let core = core else {
-            preconditionFailure("Chatwoot.refresh used before Chatwoot.initialize(_:)")
-        }
+        guard let core = core else { return }
         await core.catchUp()
     }
 
     /// Sign-out: resets the session and deletes the SDK's local data. A cleanup
     /// interrupted by a crash is finished by the next `identify`.
+    /// Before `initialize` is a no-op so logout can always call it.
     public static func reset() async {
-        guard let core = core else {
-            preconditionFailure("Chatwoot.reset used before Chatwoot.initialize(_:)")
-        }
+        guard let core = core else { return }
         await core.reset()
     }
 
@@ -347,7 +350,9 @@ actor ChatwootCore {
     }
 
     private func bindUnread(_ tracker: UnreadTracker) {
-        unreadBridge = tracker.unread.sink { Chatwoot.noteUnread($0) }
+        unreadBridge = tracker.unread.sink { @Sendable count in
+            Chatwoot.noteUnread(count)
+        }
     }
 
     private func requireStack() async -> SessionStack? {
@@ -397,8 +402,8 @@ actor ChatwootCore {
                 reopenResolved: config.resolvedConversations == .reopen
             )
             let retryTriggers = Publishers.Merge(
-                socket.status.filter { $0 == .opened }.map { _ in () },
-                sync.lastSuccessAt.compactMap { $0 }.map { _ in () }
+                socket.status.filter { @Sendable in $0 == .opened }.map { @Sendable _ in () },
+                sync.lastSuccessAt.compactMap { @Sendable in $0 }.map { @Sendable _ in () }
             ).eraseToAnyPublisher()
             let unreadTracker = UnreadTracker(
                 api: api,

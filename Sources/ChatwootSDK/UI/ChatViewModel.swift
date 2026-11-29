@@ -34,11 +34,16 @@ final class ChatViewModel: ObservableObject {
         self.emptyWaitMs = emptyWaitMs
         state = ChatUiState(composer: source.request.initialMessage ?? "", title: source.request.title)
 
-        let feed = source.conversationId.removeDuplicates()
+        // Upstream subjects publish from sync/realtime actors; receive on main
+        // before any @MainActor-isolated operators run.
+        let feed = source.conversationId
+            .receive(on: DispatchQueue.main)
+            .removeDuplicates()
             .map { [source] id -> AnyPublisher<FeedInput, Never> in
                 let messages = id.map { source.messages(conversationId: $0) }
                     ?? Just([MessageWithAttachments]()).eraseToAnyPublisher()
                 return Publishers.CombineLatest3(messages, source.pending, source.sendFailures)
+                    .receive(on: DispatchQueue.main)
                     .map { FeedInput(messages: $0.0, pending: $0.1, conversationId: id, failures: $0.2) }
                     .eraseToAnyPublisher()
             }
@@ -51,8 +56,10 @@ final class ChatViewModel: ObservableObject {
         })
 
         tasks.append(Task { [weak self, typing = source.typing, conversationId = source.conversationId] in
-            let stream = Publishers.CombineLatest(conversationId.removeDuplicates(), typing.removeDuplicates())
+            let stream = Publishers.CombineLatest(conversationId, typing)
+                .receive(on: DispatchQueue.main)
                 .map { id, typingByConversation in id.flatMap { typingByConversation[$0] } == true }
+                .removeDuplicates()
                 .values
             for await typing in stream {
                 guard let self else { return }
@@ -62,7 +69,7 @@ final class ChatViewModel: ObservableObject {
 
         tasks.append(Task { [weak self, connection = source.connection] in
             var pending: Task<Void, Never>?
-            for await banner in connection.removeDuplicates().values {
+            for await banner in connection.receive(on: DispatchQueue.main).removeDuplicates().values {
                 pending?.cancel()
                 pending = Task { [weak self] in
                     guard let self else { return }

@@ -61,6 +61,12 @@ final class ChatwootFacadeTests: XCTestCase {
         assertFailure(result, .notInitialized)
     }
 
+    func testResetAndRefreshBeforeInitializeAreNoOps() async {
+        Chatwoot.installForTesting(nil)
+        await Chatwoot.reset()
+        await Chatwoot.refresh()
+    }
+
     func testIdentifySuccessStoresSession() async throws {
         api.createContactStub = .success(Fixtures.contactInbox())
         api.updateContactStub = .success(Fixtures.contact())
